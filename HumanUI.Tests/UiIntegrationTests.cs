@@ -56,6 +56,18 @@ namespace HumanUI.Tests
             Assert.False(field.IsStatic, "eventedElements must not be static");
         }
 
+        [Fact]
+        public void MetroWindow_DoesNotReadWindowCriticalHandle()
+        {
+            // MahApps 2.4.10 drags through Window.CriticalHandle, which .NET 10 removed.
+            var prop = typeof(MahApps.Metro.Controls.MetroWindow).GetProperty(
+                "CriticalHandle",
+                System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.DeclaredOnly);
+            Assert.Null(prop);
+        }
+
         // Every MahApps pack-URI the codebase loads at runtime. If a future MahApps upgrade or
         // an Eto migration moves any of these, the test fails with the specific URI that broke.
         public static IEnumerable<object[]> MahAppsResourceUris()
