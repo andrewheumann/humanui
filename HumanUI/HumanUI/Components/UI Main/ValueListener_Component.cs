@@ -159,9 +159,17 @@ namespace HumanUI
             GH_Structure<IGH_Goo> values = new GH_Structure<IGH_Goo>();
             GH_Structure<GH_Integer> indsOut = new GH_Structure<GH_Integer>();
             int i = 0;
+            bool releaseSolveNeeded = false;
             foreach (UIElement u in elementsToListen)
             {
                 object value = HUI_Util.GetElementValue(u);
+                // ALB 2026.11.26 Reports a click as True even when the mouse is up before the debounced solve.
+                if (pressedButtons.Remove(u))
+                {
+                    value = true;
+                    if (!(u is TrueOnlyButton) && Mouse.LeftButton != MouseButtonState.Pressed)
+                        releaseSolveNeeded = true;
+                }
                 object indices = HUI_Util.GetElementIndex(u);
                 IEnumerable list = null;
                 if ((value as string) == null) list = value as IEnumerable;
@@ -200,6 +208,8 @@ namespace HumanUI
                 {
                     eventedElements.Add(u);
                     AddEvents(u);
+                    listenedElements.Add(u);
+                    solvedSnapshot.Append(SnapshotLine(value, indices));
                 }
                 i++;
             }
@@ -210,30 +220,58 @@ namespace HumanUI
             DA.SetDataTree(0, values);
             DA.SetDataTree(1, indsOut);
 
-            listenedElements = elementsToListen;
-            solvedSnapshot = ValueSnapshot(listenedElements);
+            // A plain button goes back to False on the next solve.
+            if (releaseSolveNeeded)
+                OnPingDocument()?.ScheduleSolution(DebounceMs, ScheduleExpireCallback);
         }
 
-        private List<UIElement> listenedElements = new List<UIElement>();
-        private string solvedSnapshot = "";
+        // Covers every branch of one solution; an early return leaves it empty.
+        private readonly List<UIElement> listenedElements = new List<UIElement>();
+        private readonly System.Text.StringBuilder solvedSnapshot = new System.Text.StringBuilder();
         private bool recheckPending;
+        private readonly HashSet<UIElement> pressedButtons = new HashSet<UIElement>();
+
+        protected override void BeforeSolveInstance()
+        {
+            base.BeforeSolveInstance();
+            listenedElements.Clear();
+            solvedSnapshot.Clear();
+        }
+
+        protected override void AfterSolveInstance()
+        {
+            base.AfterSolveInstance();
+            pressedButtons.Clear();
+        }
 
         static string ValueSnapshot(List<UIElement> elements)
         {
             var sb = new System.Text.StringBuilder();
             foreach (UIElement u in elements)
             {
-                sb.Append(SnapshotText(HUI_Util.GetElementValue(u))).Append('|')
-                  .Append(SnapshotText(HUI_Util.GetElementIndex(u))).Append('\n');
+                sb.Append(SnapshotLine(HUI_Util.GetElementValue(u), HUI_Util.GetElementIndex(u)));
             }
             return sb.ToString();
         }
 
+        static string SnapshotLine(object value, object indices)
+            => SnapshotText(value) + "|" + SnapshotText(indices) + "\n";
+
         static string SnapshotText(object o)
         {
-            if (o is string s) return s;
-            if (o is IEnumerable list) return string.Join(",", list.Cast<object>());
-            return o?.ToString() ?? "";
+            switch (o)
+            {
+                case null:
+                    return "";
+                case string s:
+                    return s;
+                case Curve c: // ToString only gives the type name.
+                    return string.Join(";", (c as NurbsCurve ?? c.ToNurbsCurve()).Points.Select(p => p.Location));
+                case IEnumerable list:
+                    return string.Join(",", list.Cast<object>().Select(SnapshotText));
+                default:
+                    return o.ToString();
+            }
         }
 
 
@@ -590,7 +628,11 @@ namespace HumanUI
             GH_Document doc = OnPingDocument();
             if (doc == null) return;
 
-            // Expiring mid-solution throws "Object expired during a solution" (forum post #7),
+            if (e is MouseButtonEventArgs mb && mb.ChangedButton == MouseButton.Left && mb.ButtonState == MouseButtonState.Pressed
+                && (sender is TrueOnlyButton || sender?.GetType() == typeof(Button)))
+                pressedButtons.Add((UIElement)sender);
+
+            // Expiring mid-solution raises "Object expired during a solution" (forum post #7),
             // and re-solving on every event loops forever when a Set component downstream
             // writes back to this element (post #6). So check again once the solution ends.
             if (doc.SolutionState == GH_ProcessStep.Process)
@@ -626,8 +668,18 @@ namespace HumanUI
             GH_Document doc = sender as GH_Document;
             if (doc != null) doc.SolutionEnd -= RecheckAfterSolution;
             recheckPending = false;
-            if (doc == null || OnPingDocument() != doc) return;
-            if (ValueSnapshot(listenedElements) != solvedSnapshot)
+            if (doc == null || Locked || OnPingDocument() != doc) return;
+            bool changed;
+            try
+            {
+                changed = pressedButtons.Count > 0 || ValueSnapshot(listenedElements) != solvedSnapshot.ToString();
+            }
+            catch (Exception)
+            {
+                // Some elements throw when read in a bad state, e.g. an image with no source.
+                return;
+            }
+            if (changed)
                 doc.ScheduleSolution(DebounceMs, ScheduleExpireCallback);
         }
 
