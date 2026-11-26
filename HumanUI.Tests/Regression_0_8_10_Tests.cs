@@ -126,6 +126,28 @@ namespace HumanUI.Tests
             Assert.Equal(typeof(GH_Document), parameters[0].ParameterType);
         }
 
+        [StaFact]
+        public void ValueSnapshot_ChangesOnlyWhenThePulldownChanges()
+        {
+            // A pulldown shrinking under its selected item must look like a change, or the listener keeps a stale value.
+            EnsureApplication();
+            MethodInfo snapshot = typeof(ValueListener_Component).GetMethod(
+                "ValueSnapshot", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.NotNull(snapshot);
+
+            var combo = new ComboBox();
+            foreach (string item in new[] { "all items", "item 1", "item 2", "item 3" })
+                combo.Items.Add(new TextBlock { Text = item });
+            combo.SelectedIndex = 3;
+            var elements = new System.Collections.Generic.List<UIElement> { combo };
+
+            string before = (string)snapshot.Invoke(null, new object[] { elements });
+            Assert.Equal(before, (string)snapshot.Invoke(null, new object[] { elements }));
+
+            combo.Items.RemoveAt(3);
+            Assert.NotEqual(before, (string)snapshot.Invoke(null, new object[] { elements }));
+        }
+
         [Fact]
         public void ValueListener_DebounceWindowIsSane()
         {

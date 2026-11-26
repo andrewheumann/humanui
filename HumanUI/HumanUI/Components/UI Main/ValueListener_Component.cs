@@ -210,6 +210,30 @@ namespace HumanUI
             DA.SetDataTree(0, values);
             DA.SetDataTree(1, indsOut);
 
+            listenedElements = elementsToListen;
+            solvedSnapshot = ValueSnapshot(listenedElements);
+        }
+
+        private List<UIElement> listenedElements = new List<UIElement>();
+        private string solvedSnapshot = "";
+        private bool recheckPending;
+
+        static string ValueSnapshot(List<UIElement> elements)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (UIElement u in elements)
+            {
+                sb.Append(SnapshotText(HUI_Util.GetElementValue(u))).Append('|')
+                  .Append(SnapshotText(HUI_Util.GetElementIndex(u))).Append('\n');
+            }
+            return sb.ToString();
+        }
+
+        static string SnapshotText(object o)
+        {
+            if (o is string s) return s;
+            if (o is IEnumerable list) return string.Join(",", list.Cast<object>());
+            return o?.ToString() ?? "";
         }
 
 
@@ -566,16 +590,18 @@ namespace HumanUI
             GH_Document doc = OnPingDocument();
             if (doc == null) return;
 
-            // Never expire or (re)schedule while a solution is actually running. When a
-            // ValueListener sits in a feedback loop -- its value drives a "Set" component
-            // that writes back to the very element it is listening to -- that programmatic
-            // write raises the element's change event *during* the solve. The pre-fix code
-            // called ExpireSolution here unconditionally, which in that situation either
-            // threw "Object expired during a solution" (adaptive pulldowns, forum post #7)
-            // or, for a listener that depends on its own output, spun up an endless resolve
-            // loop so the window never settled (forum post #6). The in-flight solve already
-            // reflects the new value, so the correct action mid-solution is to do nothing.
-            if (doc.SolutionState == GH_ProcessStep.Process) return;
+            // Expiring mid-solution throws "Object expired during a solution" (forum post #7),
+            // and re-solving on every event loops forever when a Set component downstream
+            // writes back to this element (post #6). So check again once the solution ends.
+            if (doc.SolutionState == GH_ProcessStep.Process)
+            {
+                if (!recheckPending)
+                {
+                    recheckPending = true;
+                    doc.SolutionEnd += RecheckAfterSolution;
+                }
+                return;
+            }
 
             // Otherwise defer the expire onto the solution thread via the scheduler rather
             // than calling ExpireSolution(true) synchronously on the WPF event thread.
@@ -592,6 +618,17 @@ namespace HumanUI
         void ScheduleExpireCallback(GH_Document doc)
         {
             ExpireSolution(false);
+        }
+
+        // ALB 2026.11.26 Re-solves only if the values changed, so a shrunk pulldown no longer leaves a stale value.
+        void RecheckAfterSolution(object sender, GH_SolutionEventArgs e)
+        {
+            GH_Document doc = sender as GH_Document;
+            if (doc != null) doc.SolutionEnd -= RecheckAfterSolution;
+            recheckPending = false;
+            if (doc == null || OnPingDocument() != doc) return;
+            if (ValueSnapshot(listenedElements) != solvedSnapshot)
+                doc.ScheduleSolution(DebounceMs, ScheduleExpireCallback);
         }
 
 
