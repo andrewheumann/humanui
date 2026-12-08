@@ -1,6 +1,6 @@
 ---
 name: human-ui
-version: 0.8.10
+version: 0.8.11
 authors:
 - Andrew Heumann
 description: WPF-based User Interface library for Grasshopper. Modernized .NET 7 build for Rhino 8.
